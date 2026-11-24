@@ -19,7 +19,7 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 	func engine(_ engine: MPVPlayerEngine, didBecomeTracksReady ready: Bool)
 	func engine(_ engine: MPVPlayerEngine, didChangePictureInPicture isActive: Bool)
 	func engine(_ engine: MPVPlayerEngine, didFailWithError message: String)
-	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double)
+	func engine(_ engine: MPVPlayerEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
 	func engineDidReachEnd(_ engine: MPVPlayerEngine)
 	/// mpv's audio output closed (nil) or opened under this name.
 	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?)
@@ -794,10 +794,10 @@ extension MPVPlayerEngine: MPVLayerRendererDelegate {
 		}
 	}
 
-	func renderer(_: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double) {
+	func renderer(_: MPVLayerRenderer, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			self.delegate?.engine(self, didDetectHDRMode: mode, fps: fps)
+			self.delegate?.engine(self, didResolveDisplayCriteria: request)
 		}
 	}
 

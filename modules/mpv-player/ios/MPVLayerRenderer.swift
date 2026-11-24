@@ -4,14 +4,6 @@ import CoreMedia
 import CoreVideo
 import AVFoundation
 
-/// HDR mode detected from video properties
-enum HDRMode {
-    case sdr
-    case hdr10
-    case dolbyVision
-    case hlg
-}
-
 protocol MPVLayerRendererDelegate: AnyObject {
     /// `loadGeneration` names the load whose file produced the position.
     func renderer(_ renderer: MPVLayerRenderer, didUpdatePosition position: Double, duration: Double, cacheSeconds: Double, loadGeneration: UInt)
@@ -19,7 +11,7 @@ protocol MPVLayerRendererDelegate: AnyObject {
     func renderer(_ renderer: MPVLayerRenderer, didChangeLoading isLoading: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didBecomeReadyToSeek: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didBecomeTracksReady: Bool)
-    func renderer(_ renderer: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double)
+    func renderer(_ renderer: MPVLayerRenderer, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
     func renderer(_ renderer: MPVLayerRenderer, didSelectAudioOutput audioOutput: String)
     /// mpv's audio output closed, or opened as `audioOutput`: nil is none.
     func renderer(_ renderer: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?)
@@ -149,6 +141,9 @@ final class MPVLayerRenderer {
         get { passthroughLock.withLock { _isPassingAudioThrough } }
         set { passthroughLock.withLock { _isPassingAudioThrough = newValue } }
     }
+    /// The display criteria last reported for the current file, so a
+    /// reconfiguration that changes neither does not ask tvOS again.
+    private var reportedDisplayCriteria: DisplayCriteriaPolicy.Request?
 
     weak var delegate: MPVLayerRendererDelegate?
     
@@ -1058,11 +1053,15 @@ final class MPVLayerRenderer {
 
         case MPV_EVENT_VIDEO_RECONFIG:
             applySubtitleLayout()
+            // The video parameters exist from the first decoded frame, which
+            // can be after FILE_LOADED.
+            resolveDisplayCriteria()
             #if os(iOS)
             // Not on tvOS until it has been tried there.
             updateDeinterlace()
             #endif
         case MPV_EVENT_START_FILE:
+            reportedDisplayCriteria = nil
             #if os(iOS)
             // Here and not in load(): the file being replaced still reconfigures
             // on its way out, with its own height, and would put the filter back.
@@ -1140,8 +1139,8 @@ final class MPVLayerRenderer {
                 }
             }
 
-            // Detect HDR mode for tvOS display switching
-            detectHDRMode()
+            // tvOS display switching, when the video is already configured.
+            resolveDisplayCriteria()
 
         case MPV_EVENT_SEEK:
             // Seek started - show loading indicator and enable immediate progress updates
@@ -1907,50 +1906,40 @@ final class MPVLayerRenderer {
         }
     }
 
-    // MARK: - HDR Detection
+    // MARK: - Display criteria
 
-    /// Detects the HDR mode of the currently playing video by reading mpv properties
-    private func detectHDRMode() {
+    /// Reports the dynamic range and frame rate of the playing video, for
+    /// tvOS to switch the display to. What they map to is
+    /// `DisplayCriteriaPolicy`'s. Runs on the event queue.
+    private func resolveDisplayCriteria() {
         guard let handle = mpv else { return }
 
-        // Get video color properties
         let primaries = getStringProperty(handle: handle, name: "video-params/primaries")
         let gamma = getStringProperty(handle: handle, name: "video-params/gamma")
+        var containerFps: Double = 0
+        var estimatedFps: Double = 0
+        let hasContainerFps = getProperty(handle: handle, name: "container-fps", format: MPV_FORMAT_DOUBLE, value: &containerFps) >= 0
+        let hasEstimatedFps = getProperty(handle: handle, name: "estimated-vf-fps", format: MPV_FORMAT_DOUBLE, value: &estimatedFps) >= 0
 
-        // Get FPS for display criteria
-        var fps: Double = 24.0
-        getProperty(handle: handle, name: "container-fps", format: MPV_FORMAT_DOUBLE, value: &fps)
-        if fps <= 0 { fps = 24.0 }
+        guard let request = DisplayCriteriaPolicy.request(
+            primaries: primaries,
+            gamma: gamma,
+            containerFps: hasContainerFps ? containerFps : nil,
+            estimatedFps: hasEstimatedFps ? estimatedFps : nil
+        ), request != reportedDisplayCriteria else { return }
+        reportedDisplayCriteria = request
 
-        Logger.shared.log("HDR Detection - primaries: \(primaries ?? "nil"), gamma: \(gamma ?? "nil"), fps: \(fps)", type: "Info")
-
-        // Determine HDR mode based on color properties
-        // bt.2020 primaries with PQ gamma = HDR10 or Dolby Vision
-        // bt.2020 primaries with HLG gamma = HLG
-        // Otherwise SDR
-        let hdrMode: HDRMode
-
-        if primaries == "bt.2020" || primaries == "bt.2020-ncl" {
-            if gamma == "pq" {
-                // PQ gamma indicates HDR10 or Dolby Vision
-                // We'll use hdr10 as the base, Dolby Vision detection would need codec inspection
-                // For DV Profile 8.1, HDR10 fallback should work
-                hdrMode = .hdr10
-            } else if gamma == "hlg" {
-                hdrMode = .hlg
-            } else {
-                // bt.2020 without HDR gamma - still request HDR mode for wide color
-                hdrMode = .hdr10
-            }
-        } else {
-            hdrMode = .sdr
-        }
-
-        Logger.shared.log("HDR Detection - detected mode: \(hdrMode)", type: "Info")
+        Logger.shared.log(
+            "HDR Detection - primaries: \(primaries ?? "nil"), gamma: \(gamma ?? "nil"), "
+                + "container-fps: \(hasContainerFps ? String(containerFps) : "nil"), "
+                + "estimated-vf-fps: \(hasEstimatedFps ? String(estimatedFps) : "nil") "
+                + "-> \(request.mode), \(request.refreshRate.map { String($0) } ?? "unknown") fps",
+            type: "Info"
+        )
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.delegate?.renderer(self, didDetectHDRMode: hdrMode, fps: fps)
+            self.delegate?.renderer(self, didResolveDisplayCriteria: request)
         }
     }
 

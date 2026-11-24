@@ -247,8 +247,8 @@ final class NativePlayerViewController: UIViewController {
 			.store(in: &cancellables)
 		// HDR: the old TV player requests matching display criteria from the
 		// window's AVDisplayManager — without this, HDR plays as SDR.
-		viewModel.onHDRModeDetected = { [weak self] mode, fps in
-			self?.applyDisplayCriteria(for: mode, fps: Float(fps))
+		viewModel.onDisplayCriteriaResolved = { [weak self] request in
+			TVDisplayCriteria.apply(request, to: self?.view.window)
 		}
 		#endif
 	}
@@ -504,7 +504,7 @@ final class NativePlayerViewController: UIViewController {
 		UIApplication.shared.setStatusBarHidden(false, with: .fade)
 		#endif
 		#if os(tvOS)
-		resetDisplayCriteria()
+		TVDisplayCriteria.reset(view.window)
 		#endif
 	}
 
@@ -781,64 +781,6 @@ final class NativePlayerViewController: UIViewController {
 				self?.viewModel.close()
 			})
 		present(alert, animated: true)
-	}
-
-	// MARK: tvOS HDR display criteria (port of MpvPlayerView's extension —
-	// createHDRFormatDescription + avDisplayManager.preferredDisplayCriteria)
-
-	private func applyDisplayCriteria(for hdrMode: HDRMode, fps: Float) {
-		guard #available(tvOS 17.0, *), let window = view.window else { return }
-		let manager = window.avDisplayManager
-		if hdrMode == .sdr {
-			manager.preferredDisplayCriteria = nil
-			return
-		}
-		guard let formatDescription = createHDRFormatDescription(hdrMode: hdrMode) else {
-			return
-		}
-		manager.preferredDisplayCriteria = AVDisplayCriteria(
-			refreshRate: fps,
-			formatDescription: formatDescription
-		)
-	}
-
-	private func resetDisplayCriteria() {
-		guard #available(tvOS 17.0, *), let window = view.window else { return }
-		window.avDisplayManager.preferredDisplayCriteria = nil
-	}
-
-	private func createHDRFormatDescription(hdrMode: HDRMode) -> CMFormatDescription? {
-		var formatDescription: CMFormatDescription?
-		var extensions: [String: Any] = [
-			kCMFormatDescriptionExtension_FullRangeVideo as String: true
-		]
-		switch hdrMode {
-		case .hdr10, .dolbyVision:
-			extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] =
-				kCMFormatDescriptionColorPrimaries_ITU_R_2020
-			extensions[kCMFormatDescriptionExtension_TransferFunction as String] =
-				kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
-			extensions[kCMFormatDescriptionExtension_YCbCrMatrix as String] =
-				kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
-		case .hlg:
-			extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] =
-				kCMFormatDescriptionColorPrimaries_ITU_R_2020
-			extensions[kCMFormatDescriptionExtension_TransferFunction as String] =
-				kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG
-			extensions[kCMFormatDescriptionExtension_YCbCrMatrix as String] =
-				kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
-		case .sdr:
-			return nil
-		}
-		let status = CMVideoFormatDescriptionCreate(
-			allocator: kCFAllocatorDefault,
-			codecType: kCMVideoCodecType_HEVC,
-			width: 3840,
-			height: 2160,
-			extensions: extensions as CFDictionary,
-			formatDescriptionOut: &formatDescription
-		)
-		return status == noErr ? formatDescription : nil
 	}
 	#endif
 }
