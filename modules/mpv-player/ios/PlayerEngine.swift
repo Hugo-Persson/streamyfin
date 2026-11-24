@@ -21,8 +21,9 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 	func engine(_ engine: MPVPlayerEngine, didFailWithError message: String)
 	func engine(_ engine: MPVPlayerEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
 	func engineDidReachEnd(_ engine: MPVPlayerEngine)
-	/// mpv's audio output closed (nil) or opened under this name.
-	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?)
+	/// mpv's audio output closed (nil) or opened under this name, for a
+	/// track of this codec.
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?)
 	/// Seeks the engine receives from the system — lock screen, Control
 	/// Center, PiP. A host that keeps its own position bookkeeping performs
 	/// the seek itself so it is treated like every other seek; the engine only
@@ -34,7 +35,7 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 
 /// Hosts without position bookkeeping of their own let the engine seek.
 extension MPVPlayerEngineDelegate {
-	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?) {}
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {}
 
 	func engine(_ engine: MPVPlayerEngine, requestsPlaying playing: Bool) {
 		if playing { engine.play() } else { engine.pause() }
@@ -801,8 +802,8 @@ extension MPVPlayerEngine: MPVLayerRendererDelegate {
 		}
 	}
 
-	func renderer(_: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?) {
-		delegate?.engine(self, didChangeAudioOutput: audioOutput)
+	func renderer(_: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {
+		delegate?.engine(self, didChangeAudioOutput: audioOutput, audioCodec: audioCodec)
 	}
 
 	func renderer(_: MPVLayerRenderer, didSelectAudioOutput audioOutput: String) {

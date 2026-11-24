@@ -50,17 +50,25 @@ enum AudioPassthroughPolicyTests {
         expect(Policy.isPassthrough(audioOutput: "audiounit"), false, "PCM output")
         expect(Policy.isPassthrough(audioOutput: nil), false, "no output open")
 
-        // The badge needs both: an Atmos track the system is decoding.
-        expect(Policy.showsAtmos(audioOutput: "avfoundation", selectedTrackIsAtmos: true), true, "DD+ Atmos passed through")
-        // Plain DD+ 5.1 passes through too, and is not Atmos.
-        expect(Policy.showsAtmos(audioOutput: "avfoundation", selectedTrackIsAtmos: false), false, "DD+ without Atmos")
-        // TrueHD Atmos rendered as spatial audio.
-        expect(Policy.showsAtmos(audioOutput: "spatial", selectedTrackIsAtmos: true), true, "TrueHD Atmos as spatial audio")
+        func atmos(_ output: String?, _ codec: String?, labelled: Bool) -> Bool {
+            Policy.showsAtmos(audioOutput: output, audioCodec: codec, selectedTrackIsAtmos: labelled)
+        }
+
+        // The system decoder takes every Dolby Digital Plus track, so there
+        // Jellyfin's label decides.
+        expect(atmos("avfoundation", "eac3", labelled: true), true, "DD+ Atmos passed through")
+        expect(atmos("avfoundation", "eac3", labelled: false), false, "DD+ without Atmos")
+        // The spatial output refuses TrueHD without Atmos, so an open one is
+        // Atmos whatever Jellyfin calls the track: Guardians of the Galaxy
+        // Vol. 2 is listed as "TRUEHD - 7.1" and plays as trueHDAtmos.
+        expect(atmos("spatial", "truehd", labelled: false), true, "TrueHD Atmos Jellyfin does not label")
+        expect(atmos("spatial", "truehd", labelled: true), true, "TrueHD Atmos, labelled")
         // DTS:X plays as spatial audio too, and is not Dolby Atmos.
-        expect(Policy.showsAtmos(audioOutput: "spatial", selectedTrackIsAtmos: false), false, "DTS:X")
-        // An Atmos track at 1.5x: decoded by mpv, objects lost.
-        expect(Policy.showsAtmos(audioOutput: "audiounit", selectedTrackIsAtmos: true), false, "Atmos track decoded to PCM")
-        expect(Policy.showsAtmos(audioOutput: nil, selectedTrackIsAtmos: true), false, "output not open yet")
+        expect(atmos("spatial", "dts", labelled: false), false, "DTS:X")
+        // Decoded by mpv (a filter is on, or the library refused it): objects lost.
+        expect(atmos("audiounit", "truehd", labelled: true), false, "Atmos track decoded to PCM")
+        expect(atmos("audiounit", "eac3", labelled: true), false, "DD+ Atmos at 1.5x")
+        expect(atmos(nil, nil, labelled: true), false, "output not open yet")
 
         print("AudioPassthroughPolicy: all checks passed")
     }

@@ -56,12 +56,22 @@ enum AudioPassthroughPolicy {
         audioOutput == "avfoundation" || audioOutput == "spatial"
     }
 
-    /// Whether to say "Dolby Atmos" on screen: the selected track is Atmos
-    /// (Jellyfin's word for it) and it left mpv undecoded, for the system or
-    /// SpatialAudioBridge to render. The app
-    /// cannot read what the receiver shows, so this is "the Atmos stream
-    /// reached an Atmos renderer", not "the receiver confirmed Atmos".
-    static func showsAtmos(audioOutput: String?, selectedTrackIsAtmos: Bool) -> Bool {
-        selectedTrackIsAtmos && isPassthrough(audioOutput: audioOutput)
+    /// Whether to say "Dolby Atmos" on screen, for the open audio output
+    /// and mpv's `audio-codec-name`.
+    ///
+    /// The spatial output is its own proof for TrueHD: SpatialAudioBridge
+    /// refuses a TrueHD track without Atmos, and Jellyfin often lists one with
+    /// Atmos as plain "TRUEHD 7.1". DTS-HD on it is DTS:X, not Dolby Atmos.
+    /// The system decoder takes every Dolby Digital Plus track, Atmos or not,
+    /// so there Jellyfin's word for the track decides.
+    ///
+    /// The app cannot read what the receiver shows, so this is "the Atmos
+    /// stream reached an Atmos renderer", not "the receiver confirmed Atmos".
+    static func showsAtmos(audioOutput: String?, audioCodec: String?, selectedTrackIsAtmos: Bool) -> Bool {
+        switch audioOutput {
+        case "spatial": return audioCodec == "truehd"
+        case "avfoundation": return selectedTrackIsAtmos
+        default: return false
+        }
     }
 }
