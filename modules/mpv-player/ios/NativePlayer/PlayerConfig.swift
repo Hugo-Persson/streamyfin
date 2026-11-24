@@ -90,6 +90,8 @@ struct TrackMenuItemRecord: Record {
 	/// forces a stream re-negotiation in JS, so native must not optimistically
 	/// checkmark it — the menu updates when JS pushes updateTrackMenus.
 	@Field var requiresReload: Bool = false
+	/// Audio only: the track is Dolby Atmos, by Jellyfin's account.
+	@Field var dolbyAtmos: Bool = false
 }
 
 struct TrackMenusRecord: Record {

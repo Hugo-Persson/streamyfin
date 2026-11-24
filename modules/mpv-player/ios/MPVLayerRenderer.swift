@@ -21,6 +21,8 @@ protocol MPVLayerRendererDelegate: AnyObject {
     func renderer(_ renderer: MPVLayerRenderer, didBecomeTracksReady: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double)
     func renderer(_ renderer: MPVLayerRenderer, didSelectAudioOutput audioOutput: String)
+    /// mpv's audio output closed, or opened as `audioOutput`: nil is none.
+    func renderer(_ renderer: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?)
     func rendererPlaybackDidRestart(_ renderer: MPVLayerRenderer, loadGeneration: UInt)
     /// Fired only for a genuine end-of-file (MPV_END_FILE_REASON_EOF) — never
     /// for stop/quit during teardown, which would emit spurious end events.
@@ -134,6 +136,19 @@ final class MPVLayerRenderer {
     /// Whether the deinterlacing filter is in mpv's `vf` chain. Only touched on
     /// `queue`, by the mpv event handlers (see `updateDeinterlace`).
     private var isDeinterlaceFilterOn = false
+    /// What mpv's own filters are doing to the audio, which decides whether
+    /// Dolby Digital Plus can go to the system undecoded
+    /// (AudioPassthroughPolicy). Read and written on `queue`.
+    private var audioProcessing = AudioPassthroughPolicy.Processing()
+
+    /// Whether the open audio output plays a bitstream the system decodes.
+    /// Written on `queue`, read from the engine on main.
+    private let passthroughLock = NSLock()
+    private var _isPassingAudioThrough = false
+    private(set) var isPassingAudioThrough: Bool {
+        get { passthroughLock.withLock { _isPassingAudioThrough } }
+        set { passthroughLock.withLock { _isPassingAudioThrough = newValue } }
+    }
 
     weak var delegate: MPVLayerRendererDelegate?
     
@@ -449,8 +464,17 @@ final class MPVLayerRenderer {
         // VLC's audiounit_ios does; av3's clamp for layouts that come back with
         // labels mpv cannot map stays in as well. iOS is unchanged either way -
         // its autoprobe already picks audiounit ahead of avfoundation.
+        //
+        // The one thing audiounit cannot play is a bitstream, and Dolby
+        // Digital Plus Atmos only stays Atmos as one: it refuses those, and
+        // avfoundation, next in the list, feeds them to an AVPlayer for the
+        // system to decode. PCM never reaches avfoundation, so the timing
+        // above is untouched. See AudioPassthroughPolicy.
         #if os(tvOS)
-        checkError(mpv_set_option_string(handle, "ao", "audiounit"))
+        checkError(mpv_set_option_string(handle, "ao", AudioPassthroughPolicy.audioOutputs))
+        // A fresh handle plays at 1x with no filters, whatever the last one did.
+        audioProcessing = AudioPassthroughPolicy.Processing()
+        checkError(mpv_set_option_string(handle, "audio-spdif", AudioPassthroughPolicy.spdif(for: audioProcessing)))
         #endif
 
         // Subtitle and audio settings
@@ -830,6 +854,26 @@ final class MPVLayerRenderer {
         return nil
     }
     
+    /// Hands mpv the codecs to pass through after a change to the filters.
+    /// The new list alone leaves the playing track on the decoder it has;
+    /// selecting it again rebuilds the decoder and the output.
+    private func updateAudioPassthrough(_ change: @escaping (inout AudioPassthroughPolicy.Processing) -> Void) {
+        #if os(tvOS)
+        onQueue { [weak self] in
+            guard let self, let handle = self.mpv else { return }
+            change(&self.audioProcessing)
+            let codecs = AudioPassthroughPolicy.spdif(for: self.audioProcessing)
+            guard self.getStringProperty(handle: handle, name: "audio-spdif") != codecs else { return }
+            Logger.shared.log("Audio passthrough: \(codecs.isEmpty ? "off, mpv filters in use" : codecs)", type: "Info")
+            self.setProperty(name: "audio-spdif", value: codecs)
+            var aid: Int64 = 0
+            guard self.getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &aid) >= 0, aid > 0 else { return }
+            self.setProperty(name: "aid", value: "no")
+            self.setProperty(name: "aid", value: String(aid))
+        }
+        #endif
+    }
+
     func applyPreset(_ preset: PlayerPreset) {
         guard let handle = mpv else { return }
         queue.async { [weak self] in
@@ -1282,8 +1326,14 @@ final class MPVLayerRenderer {
                 }
             }
         case "current-ao":
+            let audioOutput = getStringProperty(handle: handle, name: name)
+            isPassingAudioThrough = AudioPassthroughPolicy.isPassthrough(audioOutput: audioOutput)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.delegate?.renderer(self, didChangeAudioOutput: audioOutput)
+            }
             // Audio output is now active - notify delegate
-            if let aoName = getStringProperty(handle: handle, name: name) {
+            if let aoName = audioOutput {
                 print("[MPV] 🔊 Audio output selected: \(aoName)")
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -1506,6 +1556,8 @@ final class MPVLayerRenderer {
     
     func setSpeed(_ speed: Double) {
         playbackSpeed = speed
+        // Before the speed: a bitstream cannot be stretched.
+        updateAudioPassthrough { $0.speed = speed }
         setProperty(name: "speed", value: String(speed))
     }
     
@@ -1682,6 +1734,7 @@ final class MPVLayerRenderer {
     /// is available. Gains are modest and net-neutral-ish so the float path
     /// cannot clip.
     func setDialogueBoost(_ enabled: Bool) {
+        updateAudioPassthrough { $0.dialogueBoost = enabled }
         if enabled {
             setProperty(
                 name: "af",
@@ -1695,6 +1748,7 @@ final class MPVLayerRenderer {
     /// Accessibility mono downmix — collapses all channels to a single one so
     /// both ears hear the full mix. "auto-safe" is mpv's default layout pick.
     func setMonoDownmix(_ enabled: Bool) {
+        updateAudioPassthrough { $0.monoDownmix = enabled }
         setProperty(name: "audio-channels", value: enabled ? "mono" : "auto-safe")
     }
     

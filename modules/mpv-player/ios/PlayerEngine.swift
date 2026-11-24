@@ -21,6 +21,8 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 	func engine(_ engine: MPVPlayerEngine, didFailWithError message: String)
 	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double)
 	func engineDidReachEnd(_ engine: MPVPlayerEngine)
+	/// mpv's audio output closed (nil) or opened under this name.
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?)
 	/// Seeks the engine receives from the system — lock screen, Control
 	/// Center, PiP. A host that keeps its own position bookkeeping performs
 	/// the seek itself so it is treated like every other seek; the engine only
@@ -32,6 +34,8 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 
 /// Hosts without position bookkeeping of their own let the engine seek.
 extension MPVPlayerEngineDelegate {
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?) {}
+
 	func engine(_ engine: MPVPlayerEngine, requestsPlaying playing: Bool) {
 		if playing { engine.play() } else { engine.pause() }
 	}
@@ -177,7 +181,7 @@ final class MPVPlayerEngine: NSObject {
 			return
 		}
 		tookMediaSession = true
-		audioSession.activate(completion: completion)
+		audioSession.activate(multichannel: renderer?.isPassingAudioThrough ?? false, completion: completion)
 	}
 
 	private func applyBackgroundPlayback() {
@@ -795,6 +799,10 @@ extension MPVPlayerEngine: MPVLayerRendererDelegate {
 			guard let self else { return }
 			self.delegate?.engine(self, didDetectHDRMode: mode, fps: fps)
 		}
+	}
+
+	func renderer(_: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?) {
+		delegate?.engine(self, didChangeAudioOutput: audioOutput)
 	}
 
 	func renderer(_: MPVLayerRenderer, didSelectAudioOutput audioOutput: String) {

@@ -120,6 +120,16 @@ private struct TVMetadataHeader: View {
 				}
 			}
 			Spacer()
+			if viewModel.showsDolbyAtmos {
+				// A brand name, the same in every language.
+				Text("Dolby Atmos")
+					.font(.callout.weight(.semibold))
+					.foregroundStyle(.white.opacity(0.9))
+					.padding(.horizontal, 16)
+					.padding(.vertical, 8)
+					.background(.white.opacity(0.15), in: Capsule())
+					.accessibilityLabel("Dolby Atmos")
+			}
 		}
 	}
 }

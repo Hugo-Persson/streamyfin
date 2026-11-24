@@ -123,6 +123,8 @@ export type NativePlayerTrackMenuItem = {
    * it; push updateTrackMenus with the truth after applying.
    */
   requiresReload?: boolean;
+  /** Audio only: the track is Dolby Atmos, by Jellyfin's account. */
+  dolbyAtmos?: boolean;
 };
 
 export type NativePlayerTrackMenus = {

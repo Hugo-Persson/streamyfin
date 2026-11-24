@@ -338,6 +338,7 @@ export const buildTrackMenus = (options: {
     jellyfinIndex: row.index,
     selected: row.selected,
     requiresReload: row.requiresReload,
+    ...(row.dolbyAtmos ? { dolbyAtmos: true } : {}),
   });
 
   const subtitleItems: NativePlayerTrackMenuItem[] = buildSubtitleMenu(

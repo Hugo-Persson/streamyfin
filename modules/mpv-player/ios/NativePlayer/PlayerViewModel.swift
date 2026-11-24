@@ -150,6 +150,16 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	@Published var showStillWatching = false
 	@Published var subtitleMenu: [TrackMenuItemRecord] = []
 	@Published var audioMenu: [TrackMenuItemRecord] = []
+	/// mpv's open audio output, nil while there is none.
+	@Published private(set) var audioOutput: String?
+	/// The selected track is Dolby Atmos and the system is decoding it, so
+	/// the chrome says so. See AudioPassthroughPolicy.showsAtmos.
+	var showsDolbyAtmos: Bool {
+		AudioPassthroughPolicy.showsAtmos(
+			audioOutput: audioOutput,
+			selectedTrackIsAtmos: audioMenu.first(where: \.selected)?.dolbyAtmos ?? false
+		)
+	}
 	@Published var qualityMenu: [TrackMenuItemRecord] = []
 	// Subtitle search sheet state — driven by JS via updateSubtitleSearch.
 	@Published var subtitleSearchStatus = "idle"
@@ -1811,6 +1821,10 @@ extension PlayerViewModel: MPVPlayerEngineDelegate {
 		showControls()
 		autoHideTask?.cancel()
 		emit?("onError", ["error": message])
+	}
+
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?) {
+		self.audioOutput = audioOutput
 	}
 
 	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double) {
