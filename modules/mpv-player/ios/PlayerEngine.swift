@@ -19,7 +19,7 @@ protocol MPVPlayerEngineDelegate: AnyObject {
 	func engine(_ engine: MPVPlayerEngine, didBecomeTracksReady ready: Bool)
 	func engine(_ engine: MPVPlayerEngine, didChangePictureInPicture isActive: Bool)
 	func engine(_ engine: MPVPlayerEngine, didFailWithError message: String)
-	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double)
+	func engine(_ engine: MPVPlayerEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
 	func engineDidReachEnd(_ engine: MPVPlayerEngine)
 	/// Seeks the engine receives from the system — lock screen, Control
 	/// Center, PiP. A host that keeps its own position bookkeeping performs
@@ -790,10 +790,10 @@ extension MPVPlayerEngine: MPVLayerRendererDelegate {
 		}
 	}
 
-	func renderer(_: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double) {
+	func renderer(_: MPVLayerRenderer, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			self.delegate?.engine(self, didDetectHDRMode: mode, fps: fps)
+			self.delegate?.engine(self, didResolveDisplayCriteria: request)
 		}
 	}
 

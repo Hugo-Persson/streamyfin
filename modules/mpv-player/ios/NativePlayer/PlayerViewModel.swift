@@ -34,7 +34,7 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	var onRotateRequested: (() -> Void)?
 	/// tvOS: set by the view controller — it owns the window's
 	/// AVDisplayManager (HDR display criteria).
-	var onHDRModeDetected: ((HDRMode, Double) -> Void)?
+	var onDisplayCriteriaResolved: ((DisplayCriteriaPolicy.Request) -> Void)?
 
 	// MARK: - Playback state
 
@@ -1813,9 +1813,9 @@ extension PlayerViewModel: MPVPlayerEngineDelegate {
 		emit?("onError", ["error": message])
 	}
 
-	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double) {
+	func engine(_ engine: MPVPlayerEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {
 		// tvOS applies AVDisplayCriteria via the view controller; no-op on iOS.
-		onHDRModeDetected?(mode, fps)
+		onDisplayCriteriaResolved?(request)
 	}
 
 	func engineDidReachEnd(_ engine: MPVPlayerEngine) {
