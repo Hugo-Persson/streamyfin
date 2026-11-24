@@ -132,6 +132,22 @@ final class MPVLayerRenderer {
     /// restores exactly this instead of `auto`, so a device that was told to
     /// software-decode never gets silently promoted back to VideoToolbox.
     private var configuredHwdec = "videotoolbox"
+    /// The SpatialAudioSink mpv's `spatial` output calls, on tvOS 26; it must
+    /// outlive the handle.
+    private var spatialAudioSink: AnyObject?
+
+    /// The `audio-spdif` names of the codecs SpatialAudioBridge refused for
+    /// the playing track. Read and written on `queue`.
+    private var refusedSpatialCodecs: Set<String> = []
+    /// Whether Dolby Digital Plus goes to the system's decoder: on tvOS, the
+    /// one place its Atmos would otherwise be lost to an HDMI receiver.
+    private static var usesSystemDecoder: Bool {
+        #if os(tvOS)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     /// Whether the deinterlacing filter is in mpv's `vf` chain. Only touched on
     /// `queue`, by the mpv event handlers (see `updateDeinterlace`).
@@ -379,6 +395,8 @@ final class MPVLayerRenderer {
             throw RendererError.mpvCreationFailed
         }
         mpv = handle
+        // A fresh handle plays at 1×, even if this renderer last played faster.
+        playbackSpeed = 1
         subtitleASSMetadata = nil
         subtitleASSLayout = nil
         subtitleASSOverrides = []
@@ -465,17 +483,34 @@ final class MPVLayerRenderer {
         // labels mpv cannot map stays in as well. iOS is unchanged either way -
         // its autoprobe already picks audiounit ahead of avfoundation.
         //
-        // The one thing audiounit cannot play is a bitstream, and Dolby
-        // Digital Plus Atmos only stays Atmos as one: it refuses those, and
-        // avfoundation, next in the list, feeds them to an AVPlayer for the
-        // system to decode. PCM never reaches avfoundation, so the timing
-        // above is untouched. See AudioPassthroughPolicy.
-        #if os(tvOS)
-        checkError(mpv_set_option_string(handle, "ao", AudioPassthroughPolicy.audioOutputs))
-        // A fresh handle plays at 1x with no filters, whatever the last one did.
+        // The one thing audiounit cannot play is a bitstream. It refuses
+        // those, and each kind goes to the output that can keep its Atmos:
+        // TrueHD and DTS-HD to `spatial`, ahead of it in the list, which hands
+        // them to SpatialAudioSink to render as Apple spatial audio (tvOS and
+        // iOS 26, to an HDMI receiver or AirPods); Dolby Digital Plus to
+        // `avfoundation`, after it, which feeds an AVPlayer for the system to
+        // decode (tvOS). PCM never reaches either, so the timing above is
+        // untouched. See AudioPassthroughPolicy.
+        //
+        // A fresh handle plays at 1x with no filters and nothing refused,
+        // whatever the last one did.
         audioProcessing = AudioPassthroughPolicy.Processing()
-        checkError(mpv_set_option_string(handle, "audio-spdif", AudioPassthroughPolicy.spdif(for: audioProcessing)))
-        #endif
+        refusedSpatialCodecs = []
+        if #available(iOS 26, tvOS 26, *) {
+            let handleAddress = Int(bitPattern: handle)
+            let sink = SpatialAudioSink { [weak self] codec, isCurrent in
+                self?.playAsPCM(codec, handleAddress: handleAddress, isCurrent: isCurrent)
+            }
+            spatialAudioSink = sink
+            var address = sink.address
+            checkError(mpv_set_option(handle, "ao-spatial-sink", MPV_FORMAT_INT64, &address))
+        }
+        if let outputs = AudioPassthroughPolicy.audioOutputs(
+            systemDecoder: Self.usesSystemDecoder, spatial: spatialAudioSink != nil
+        ) {
+            checkError(mpv_set_option_string(handle, "ao", outputs))
+            checkError(mpv_set_option_string(handle, "audio-spdif", audioSpdif))
+        }
 
         // Subtitle and audio settings
         checkError(mpv_set_option_string(mpv, "sub-scale-with-window", "no"))
@@ -706,6 +741,10 @@ final class MPVLayerRenderer {
             // been in a layer tree should be torn down on main, so the
             // release is spelled out there instead of left to that race.
             let pinnedLayer = Unmanaged.passRetained(displayLayer)
+            // The spatial output calls the sink through a raw address until
+            // the handle is destroyed, so it is pinned the same way.
+            let pinnedSink = spatialAudioSink.map { Unmanaged.passRetained($0) }
+            spatialAudioSink = nil
 
             // Quit + drain + destroy on the mpv queue WITHOUT blocking the
             // caller: stop() runs on main (dismiss/deinit), and a queue.sync
@@ -724,6 +763,7 @@ final class MPVLayerRenderer {
                     // Returns only once the core has joined the vo thread,
                     // so nothing in mpv can reach the layer after this.
                     mpv_terminate_destroy(handle)
+                    pinnedSink?.release()
                     // async, never sync: main may be the thread waiting on us.
                     DispatchQueue.main.async {
                         pinnedLayer.release()
@@ -785,6 +825,7 @@ final class MPVLayerRenderer {
             // Stop previous playback before loading new file
             self.command(handle, ["stop"])
             self.updateHTTPHeaders(headers)
+            self.restoreSpatialAudioPassthrough()
 
             // Set looping
             self.setProperty(name: "loop-file", value: loop ? "inf" : "no")
@@ -854,24 +895,61 @@ final class MPVLayerRenderer {
         return nil
     }
     
-    /// Hands mpv the codecs to pass through after a change to the filters.
-    /// The new list alone leaves the playing track on the decoder it has;
-    /// selecting it again rebuilds the decoder and the output.
+    /// The value of mpv's `audio-spdif` for what is playing now. On `queue`.
+    private var audioSpdif: String {
+        AudioPassthroughPolicy.spdif(
+            for: audioProcessing,
+            systemDecoder: Self.usesSystemDecoder,
+            spatial: spatialAudioSink != nil,
+            refused: refusedSpatialCodecs
+        )
+    }
+
+    /// One of mpv's own filters went on or off.
     private func updateAudioPassthrough(_ change: @escaping (inout AudioPassthroughPolicy.Processing) -> Void) {
-        #if os(tvOS)
         onQueue { [weak self] in
-            guard let self, let handle = self.mpv else { return }
+            guard let self else { return }
             change(&self.audioProcessing)
-            let codecs = AudioPassthroughPolicy.spdif(for: self.audioProcessing)
-            guard self.getStringProperty(handle: handle, name: "audio-spdif") != codecs else { return }
-            Logger.shared.log("Audio passthrough: \(codecs.isEmpty ? "off, mpv filters in use" : codecs)", type: "Info")
-            self.setProperty(name: "audio-spdif", value: codecs)
-            var aid: Int64 = 0
-            guard self.getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &aid) >= 0, aid > 0 else { return }
-            self.setProperty(name: "aid", value: "no")
-            self.setProperty(name: "aid", value: String(aid))
+            self.applyAudioPassthrough(reselect: true)
         }
-        #endif
+    }
+
+    /// The library refused this track, so mpv decodes it to PCM until the next
+    /// track or file. Selecting it again rebuilds the decoder and output.
+    private func playAsPCM(_ codec: String, handleAddress: Int, isCurrent: @escaping @Sendable () -> Bool) {
+        onQueue { [weak self] in
+            // A failure from a handle since replaced, or from an output since
+            // closed by a track switch or the next item, is stale. Checked
+            // here, after any load or track switch queued before it.
+            guard let self, let handle = self.mpv, Int(bitPattern: handle) == handleAddress, isCurrent() else { return }
+            self.refusedSpatialCodecs.insert(codec)
+            Logger.shared.log("Spatial audio: playing \(codec) as PCM for this track", type: "Info")
+            self.applyAudioPassthrough(reselect: true)
+        }
+    }
+
+    /// A codec the library refused gets another try on the next track or file.
+    private func restoreSpatialAudioPassthrough() {
+        onQueue { [weak self] in
+            guard let self else { return }
+            self.refusedSpatialCodecs = []
+            self.applyAudioPassthrough(reselect: false)
+        }
+    }
+
+    /// Hands mpv the codecs to pass through. A new list alone leaves the
+    /// playing track on the decoder it has; selecting it again rebuilds the
+    /// decoder and the output. On `queue`.
+    private func applyAudioPassthrough(reselect: Bool) {
+        guard Self.usesSystemDecoder || spatialAudioSink != nil, let handle = mpv else { return }
+        let codecs = audioSpdif
+        guard getStringProperty(handle: handle, name: "audio-spdif") != codecs else { return }
+        Logger.shared.log("Audio passthrough: \(codecs.isEmpty ? "off" : codecs)", type: "Info")
+        setProperty(name: "audio-spdif", value: codecs)
+        var aid: Int64 = 0
+        guard reselect, getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &aid) >= 0, aid > 0 else { return }
+        setProperty(name: "aid", value: "no")
+        setProperty(name: "aid", value: String(aid))
     }
 
     func applyPreset(_ preset: PlayerPreset) {
@@ -1335,6 +1413,7 @@ final class MPVLayerRenderer {
             // Audio output is now active - notify delegate
             if let aoName = audioOutput {
                 print("[MPV] 🔊 Audio output selected: \(aoName)")
+                if aoName == "spatial" { logAudioRoute("spatial audio") }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.delegate?.renderer(self, didSelectAudioOutput: aoName)
@@ -1374,7 +1453,7 @@ final class MPVLayerRenderer {
             let outputs = session.currentRoute.outputs.map { port -> String in
                 let channels = port.channels ?? []
                 let labels = channels.map { String($0.channelLabel) }.joined(separator: ",")
-                return "\(port.portType.rawValue)(\(channels.count)ch labels=[\(labels)])"
+                return "\(port.portType.rawValue)(\(channels.count)ch labels=[\(labels)] spatial=\(port.isSpatialAudioEnabled))"
             }
             Logger.shared.log(
                 "Audio route (\(reason)): outputs=\(outputs.joined(separator: " + ")) "
@@ -1890,12 +1969,20 @@ final class MPVLayerRenderer {
     }
     
     func setAudioTrack(_ trackId: Int) {
-        guard mpv != nil else {
-            Logger.shared.log("setAudioTrack: mpv handle is nil", type: "Warn")
-            return
+        onQueue { [weak self] in
+            guard let self, let handle = self.mpv else {
+                Logger.shared.log("setAudioTrack: mpv handle is nil", type: "Warn")
+                return
+            }
+            // Selecting the playing track again keeps a spatial refusal, so
+            // the next rebuild of its output still decodes it to PCM.
+            var current: Int64 = 0
+            if self.getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &current) >= 0,
+               current == Int64(trackId) { return }
+            Logger.shared.log("setAudioTrack: setting aid to \(trackId)", type: "Info")
+            self.restoreSpatialAudioPassthrough()
+            self.setProperty(name: "aid", value: String(trackId))
         }
-        Logger.shared.log("setAudioTrack: setting aid to \(trackId)", type: "Info")
-        setProperty(name: "aid", value: String(trackId))
     }
     
     func getCurrentAudioTrack(completion: @escaping (Int) -> Void) {
