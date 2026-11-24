@@ -21,8 +21,9 @@ protocol MPVLayerRendererDelegate: AnyObject {
     func renderer(_ renderer: MPVLayerRenderer, didBecomeTracksReady: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double)
     func renderer(_ renderer: MPVLayerRenderer, didSelectAudioOutput audioOutput: String)
-    /// mpv's audio output closed, or opened as `audioOutput`: nil is none.
-    func renderer(_ renderer: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?)
+    /// mpv's audio output closed, or opened as `audioOutput` for a track of
+    /// `audioCodec` (mpv's `audio-codec-name`): nil is none.
+    func renderer(_ renderer: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?, audioCodec: String?)
     func rendererPlaybackDidRestart(_ renderer: MPVLayerRenderer, loadGeneration: UInt)
     /// Fired only for a genuine end-of-file (MPV_END_FILE_REASON_EOF) — never
     /// for stop/quit during teardown, which would emit spurious end events.
@@ -1405,10 +1406,11 @@ final class MPVLayerRenderer {
             }
         case "current-ao":
             let audioOutput = getStringProperty(handle: handle, name: name)
+            let audioCodec = audioOutput == nil ? nil : getStringProperty(handle: handle, name: "audio-codec-name")
             isPassingAudioThrough = AudioPassthroughPolicy.isPassthrough(audioOutput: audioOutput)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.delegate?.renderer(self, didChangeAudioOutput: audioOutput)
+                self.delegate?.renderer(self, didChangeAudioOutput: audioOutput, audioCodec: audioCodec)
             }
             // Audio output is now active - notify delegate
             if let aoName = audioOutput {

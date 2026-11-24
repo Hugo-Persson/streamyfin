@@ -152,11 +152,14 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	@Published var audioMenu: [TrackMenuItemRecord] = []
 	/// mpv's open audio output, nil while there is none.
 	@Published private(set) var audioOutput: String?
-	/// The selected track is Dolby Atmos and the system is decoding it, so
-	/// the chrome says so. See AudioPassthroughPolicy.showsAtmos.
+	/// mpv's name for the codec of the track on that output.
+	@Published private(set) var audioCodec: String?
+	/// An Atmos stream is reaching an Atmos renderer, so the chrome says so.
+	/// See AudioPassthroughPolicy.showsAtmos.
 	var showsDolbyAtmos: Bool {
 		AudioPassthroughPolicy.showsAtmos(
 			audioOutput: audioOutput,
+			audioCodec: audioCodec,
 			selectedTrackIsAtmos: audioMenu.first(where: \.selected)?.dolbyAtmos ?? false
 		)
 	}
@@ -1823,8 +1826,9 @@ extension PlayerViewModel: MPVPlayerEngineDelegate {
 		emit?("onError", ["error": message])
 	}
 
-	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?) {
+	func engine(_ engine: MPVPlayerEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {
 		self.audioOutput = audioOutput
+		self.audioCodec = audioCodec
 	}
 
 	func engine(_ engine: MPVPlayerEngine, didDetectHDRMode mode: HDRMode, fps: Double) {
