@@ -10,14 +10,22 @@ import Foundation
 /// `avfoundation` output feeds the raw E-AC-3 stream to an audio-only AVPlayer
 /// and keeps mpv's clock on it. The Apple TV decodes it and sends Dolby MAT.
 enum AudioPassthroughPolicy {
-    /// mpv's `audio-spdif` names of the codecs passed through. TrueHD and
-    /// DTS-HD are not here: Apple has no decoder for them.
-    static let codecs = ["eac3"]
+    /// mpv's `audio-spdif` name of what the system decodes itself.
+    static let systemCodecs = ["eac3"]
+    /// Apple has no decoder for these. SpatialAudioBridge renders their Atmos
+    /// and DTS:X as Apple spatial audio instead, through MPVKit's `spatial`
+    /// output, and refuses the tracks that have neither.
+    static let spatialCodecs = ["truehd", "dts-hd"]
 
-    /// The audio outputs, in the order mpv tries them. `audiounit` refuses
-    /// compressed audio and `avfoundation` is never reached for PCM, so each
+    /// The audio outputs, in the order mpv tries them, or nil to leave mpv's
+    /// own choice. `spatial` takes only TrueHD and DTS-HD, `audiounit` refuses
+    /// every bitstream and `avfoundation` is never reached for PCM, so each
     /// gets only its own: PCM keeps the output whose clock is steady over HDMI.
-    static let audioOutputs = "audiounit,avfoundation"
+    static func audioOutputs(systemDecoder: Bool, spatial: Bool) -> String? {
+        guard systemDecoder || spatial else { return nil }
+        return ((spatial ? ["spatial"] : []) + ["audiounit"] + (systemDecoder ? ["avfoundation"] : []))
+            .joined(separator: ",")
+    }
 
     /// What only mpv's own filters can do. A bitstream skips them, so while
     /// any is on, every track is decoded.
@@ -31,21 +39,28 @@ enum AudioPassthroughPolicy {
         }
     }
 
-    /// The value of mpv's `audio-spdif`: empty decodes everything.
-    static func spdif(for processing: Processing) -> String {
-        processing.needsDecodedAudio ? "" : codecs.joined(separator: ",")
+    /// The value of mpv's `audio-spdif`: empty decodes everything. `refused`
+    /// holds the spatial codecs the library turned down for the playing
+    /// track, which mpv then decodes.
+    static func spdif(
+        for processing: Processing, systemDecoder: Bool, spatial: Bool, refused: Set<String> = []
+    ) -> String {
+        guard !processing.needsDecodedAudio else { return "" }
+        return ((systemDecoder ? systemCodecs : []) + (spatial ? spatialCodecs.filter { !refused.contains($0) } : []))
+            .joined(separator: ",")
     }
 
-    /// Whether mpv's `current-ao` is the output that plays a bitstream. With
-    /// `audioOutputs`, `avfoundation` opens for nothing else.
+    /// Whether mpv's `current-ao` is an output that plays a bitstream:
+    /// neither opens for anything else.
     static func isPassthrough(audioOutput: String?) -> Bool {
-        audioOutput == "avfoundation"
+        audioOutput == "avfoundation" || audioOutput == "spatial"
     }
 
     /// Whether to say "Dolby Atmos" on screen: the selected track is Atmos
-    /// (Jellyfin's word for it) and it is the system decoding it. The app
-    /// cannot read what the receiver shows, so this is "the Atmos stream went
-    /// to Apple's decoder", not "the receiver confirmed Atmos".
+    /// (Jellyfin's word for it) and it left mpv undecoded, for the system or
+    /// SpatialAudioBridge to render. The app
+    /// cannot read what the receiver shows, so this is "the Atmos stream
+    /// reached an Atmos renderer", not "the receiver confirmed Atmos".
     static func showsAtmos(audioOutput: String?, selectedTrackIsAtmos: Bool) -> Bool {
         selectedTrackIsAtmos && isPassthrough(audioOutput: audioOutput)
     }
