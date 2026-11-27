@@ -33,7 +33,7 @@ jest.mock("@/utils/version", () => ({
 }));
 // What the native side says the build is; each case sets what it needs.
 const mockBuild: { applicationId: string | null; isDevice: boolean | null } = {
-  applicationId: "com.fredrikburmester.streamyfin",
+  applicationId: "com.hugopersson.streamyfin",
   isDevice: true,
 };
 jest.mock("expo-application", () => ({
@@ -298,7 +298,7 @@ describe("dev builds do not report", () => {
     mockBuild.applicationId = "com.gauvino.streamyfin";
     initializeSentryIfConsented();
     expect(initCalls).toHaveLength(0);
-    mockBuild.applicationId = "com.fredrikburmester.streamyfin";
+    mockBuild.applicationId = "com.hugopersson.streamyfin";
   });
 
   // expo-device guesses on Android, from Build fields that real hardware
@@ -317,10 +317,10 @@ describe("dev builds do not report", () => {
   // team id.
   test("the official build re-signed for sideloading initializes, and says so", () => {
     setDev(false);
-    mockBuild.applicationId = "com.fredrikburmester.streamyfin.ABCDE12345";
+    mockBuild.applicationId = "com.hugopersson.streamyfin.ABCDE12345";
     const [options] = initializesOn("ios");
     expect(tagsOf(options)["build.identifier"]).toBe("resigned");
-    mockBuild.applicationId = "com.fredrikburmester.streamyfin";
+    mockBuild.applicationId = "com.hugopersson.streamyfin";
   });
 
   // Ordering matters: initializeSentry latches on success, so the release
@@ -418,7 +418,7 @@ describe("reportsFromBuild — which builds report at all", () => {
     expect(
       reportsFromBuild({
         ...store,
-        applicationId: "com.fredrikburmester.streamyfin.ABCDE12345",
+        applicationId: "com.hugopersson.streamyfin.ABCDE12345",
       }),
     ).toBe(true);
   });
@@ -475,7 +475,7 @@ describe("applicationIdKind — whose build an identifier names", () => {
 
   test("an official identifier with a suffix is the build re-signed", () => {
     expect(
-      applicationIdKind("com.fredrikburmester.streamyfin.ABCDE12345"),
+      applicationIdKind("com.hugopersson.streamyfin.ABCDE12345"),
     ).toBe("resigned");
   });
 
@@ -483,8 +483,8 @@ describe("applicationIdKind — whose build an identifier names", () => {
   // with the same letters is somebody else's app.
   test.each([
     "com.gauvino.streamyfin",
-    "com.fredrikburmester.streamyfin2",
-    "com.fredrikburmester.streamyfintv",
+    "com.hugopersson.streamyfin2",
+    "com.hugopersson.streamyfintv",
     "com.fredrikburmester",
     "",
   ])("%p is a fork's", (applicationId) => {

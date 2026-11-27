@@ -12,7 +12,7 @@
  * (utils/sentry.ts `applicationIdKind`), so it is still told by this list.
  */
 export const OFFICIAL_APPLICATION_IDS: readonly string[] = [
-  "com.fredrikburmester.streamyfin",
+  "com.hugopersson.streamyfin",
 ];
 
 /**

@@ -22,7 +22,7 @@ interface AppExtensionConfig {
 }
 
 function getBundleIdentifier(config: ExpoConfig): string {
-  return config.ios?.bundleIdentifier || "com.fredrikburmester.streamyfin";
+  return config.ios?.bundleIdentifier || "com.hugopersson.streamyfin";
 }
 
 function getAppGroupIdentifier(config: ExpoConfig): string {

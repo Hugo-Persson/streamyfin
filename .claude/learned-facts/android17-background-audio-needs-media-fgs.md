@@ -13,7 +13,7 @@ target SDK: an app that has no visible activity and runs no foreground service
 APIs fail silently. The system logs it, and only there:
 
 ```
-W AS.AudioService: AudioHardening background playback muted for com.fredrikburmester.streamyfin (10235), level: partial, reason: 6, usage: USAGE_MEDIA
+W AS.AudioService: AudioHardening background playback muted for com.hugopersson.streamyfin (10235), level: partial, reason: 6, usage: USAGE_MEDIA
 ```
 
 `level: partial` means no foreground service at all; `level: full` means one

@@ -15,7 +15,7 @@ Material's `state_dragged`, `state_swiped`, `state_with_icon` and
 `widthChange`:
 
 ```
-W: res/animator/m3_card_state_list_anim.xml:7: error: attribute state_dragged (aka com.fredrikburmester.streamyfin:state_dragged) not found.
+W: res/animator/m3_card_state_list_anim.xml:7: error: attribute state_dragged (aka com.hugopersson.streamyfin:state_dragged) not found.
 W: error: failed linking file resources.
 ```
 

@@ -565,7 +565,7 @@ jobs:
           tv: "0"
           expo-token: ${{ secrets.EXPO_TOKEN }}
           # The app and every extension it embeds; each needs its own profile.
-          bundle-identifiers: com.fredrikburmester.streamyfin com.fredrikburmester.streamyfin.downloadactivity
+          bundle-identifiers: com.hugopersson.streamyfin com.hugopersson.streamyfin.downloadactivity
           # The macOS job below builds with eas build --profile ci.
           build-profile: ci
 
