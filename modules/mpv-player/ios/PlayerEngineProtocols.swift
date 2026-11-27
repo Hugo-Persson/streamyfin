@@ -52,14 +52,6 @@ struct VideoLoadConfig {
 	}
 }
 
-/// HDR mode detected from video properties
-enum HDRMode {
-	case sdr
-	case hdr10
-	case dolbyVision
-	case hlg
-}
-
 /// Engine → host callbacks, the same set for every engine. All callbacks arrive on
 /// the main thread. Typed on the transport face: a remote engine reports the same
 /// progress, pause and loading changes as a local decoder, with no layer behind them.
@@ -72,8 +64,11 @@ protocol PlayerEngineDelegate: AnyObject {
 	func engine(_ engine: TransportEngine, didBecomeTracksReady ready: Bool)
 	func engine(_ engine: TransportEngine, didChangePictureInPicture isActive: Bool)
 	func engine(_ engine: TransportEngine, didFailWithError message: String)
-	func engine(_ engine: TransportEngine, didDetectHDRMode mode: HDRMode, fps: Double)
+	func engine(_ engine: TransportEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
 	func engineDidReachEnd(_ engine: TransportEngine)
+	/// mpv's audio output closed (nil) or opened under this name, for a
+	/// track of this codec.
+	func engine(_ engine: TransportEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?)
 	/// Seeks the engine receives from the system — lock screen, Control
 	/// Center, PiP. A host that keeps its own position bookkeeping performs
 	/// the seek itself so it is treated like every other seek; the engine only
@@ -85,6 +80,8 @@ protocol PlayerEngineDelegate: AnyObject {
 
 /// Hosts without position bookkeeping of their own let the engine seek.
 extension PlayerEngineDelegate {
+	func engine(_ engine: TransportEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {}
+
 	func engine(_ engine: TransportEngine, requestsPlaying playing: Bool) {
 		if playing { engine.play() } else { engine.pause() }
 	}

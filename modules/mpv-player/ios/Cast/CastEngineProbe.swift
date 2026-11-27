@@ -217,7 +217,7 @@ final class CastEngineProbe: PlayerEngineDelegate, CastBindingListener {
     log("error \(message)")
   }
 
-  func engine(_ engine: TransportEngine, didDetectHDRMode mode: HDRMode, fps: Double) {}
+  func engine(_ engine: TransportEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {}
 
   func engineDidReachEnd(_ engine: TransportEngine) {
     log("ended")

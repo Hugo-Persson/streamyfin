@@ -32,11 +32,16 @@ final class PlayerAudioSession {
 	#if !os(macOS)
 	/// Applies the playback category and activates the session. `completion`
 	/// runs on the main thread afterwards, whether or not the session took it.
-	func activate(completion: (() -> Void)? = nil) {
+	/// `multichannel` says the content is more than stereo, which a
+	/// bitstream the system decodes (Dolby Digital Plus Atmos) needs to
+	/// leave the Apple TV as such.
+	func activate(multichannel: Bool = false, completion: (() -> Void)? = nil) {
 		queue.async {
 			let session = AVAudioSession.sharedInstance()
 			do {
 				try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormAudio, options: [])
+				// Never in the way of the activation below.
+				try? session.setSupportsMultichannelContent(multichannel)
 				try session.setActive(true)
 			} catch {
 				print("Failed to configure audio session: \(error)")
@@ -55,6 +60,9 @@ final class PlayerAudioSession {
 			let session = AVAudioSession.sharedInstance()
 			try? session.setActive(false, options: .notifyOthersOnDeactivation)
 			try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+			// Would otherwise outlive the player, for the theme music and
+			// anything else sharing the session.
+			try? session.setSupportsMultichannelContent(false)
 		}
 	}
 

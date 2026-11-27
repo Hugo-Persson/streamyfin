@@ -179,6 +179,33 @@ describe("buildSubtitleMenu", () => {
 });
 
 describe("buildAudioMenu", () => {
+  // The native player shows "Dolby Atmos" off this flag, so it has to follow
+  // what Jellyfin says about the track, on old servers too.
+  test("flags the Dolby Atmos tracks, by spatial format or by profile", () => {
+    const rows = buildAudioMenu(
+      [
+        audio(1, { Codec: "eac3", AudioSpatialFormat: "DolbyAtmos" }),
+        // Before Jellyfin 10.9 only the profile says so.
+        audio(2, {
+          Codec: "eac3",
+          Profile: "Dolby Digital Plus + Dolby Atmos",
+        }),
+        audio(3, { Codec: "eac3", AudioSpatialFormat: "None" }),
+        audio(4, { Codec: "dts", AudioSpatialFormat: "DTSX" }),
+        audio(5),
+      ],
+      { isTranscoding: false, originalLabel: "Original" },
+    );
+
+    expect(rows.map((row) => row.dolbyAtmos)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
   test("drops streams with no Index", () => {
     const rows = buildAudioMenu([audio(undefined), audio(1)], {
       isTranscoding: false,

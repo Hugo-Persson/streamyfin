@@ -11,8 +11,11 @@ protocol MPVLayerRendererDelegate: AnyObject {
     func renderer(_ renderer: MPVLayerRenderer, didChangeLoading isLoading: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didBecomeReadyToSeek: Bool)
     func renderer(_ renderer: MPVLayerRenderer, didBecomeTracksReady: Bool)
-    func renderer(_ renderer: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double)
+    func renderer(_ renderer: MPVLayerRenderer, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request)
     func renderer(_ renderer: MPVLayerRenderer, didSelectAudioOutput audioOutput: String)
+    /// mpv's audio output closed, or opened as `audioOutput` for a track of
+    /// `audioCodec` (mpv's `audio-codec-name`): nil is none.
+    func renderer(_ renderer: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?, audioCodec: String?)
     func rendererPlaybackDidRestart(_ renderer: MPVLayerRenderer, loadGeneration: UInt)
     /// Fired only for a genuine end-of-file (MPV_END_FILE_REASON_EOF) — never
     /// for stop/quit during teardown, which would emit spurious end events.
@@ -122,10 +125,42 @@ final class MPVLayerRenderer {
     /// restores exactly this instead of `auto`, so a device that was told to
     /// software-decode never gets silently promoted back to VideoToolbox.
     private var configuredHwdec = "videotoolbox"
+    /// The SpatialAudioSink mpv's `spatial` output calls, on tvOS 26; it must
+    /// outlive the handle.
+    private var spatialAudioSink: AnyObject?
+
+    /// The `audio-spdif` names of the codecs SpatialAudioBridge refused for
+    /// the playing track. Read and written on `queue`.
+    private var refusedSpatialCodecs: Set<String> = []
+    /// Whether Dolby Digital Plus goes to the system's decoder: on tvOS, the
+    /// one place its Atmos would otherwise be lost to an HDMI receiver.
+    private static var usesSystemDecoder: Bool {
+        #if os(tvOS)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     /// Whether the deinterlacing filter is in mpv's `vf` chain. Only touched on
     /// `queue`, by the mpv event handlers (see `updateDeinterlace`).
     private var isDeinterlaceFilterOn = false
+    /// What mpv's own filters are doing to the audio, which decides whether
+    /// Dolby Digital Plus can go to the system undecoded
+    /// (AudioPassthroughPolicy). Read and written on `queue`.
+    private var audioProcessing = AudioPassthroughPolicy.Processing()
+
+    /// Whether the open audio output plays a bitstream the system decodes.
+    /// Written on `queue`, read from the engine on main.
+    private let passthroughLock = NSLock()
+    private var _isPassingAudioThrough = false
+    private(set) var isPassingAudioThrough: Bool {
+        get { passthroughLock.withLock { _isPassingAudioThrough } }
+        set { passthroughLock.withLock { _isPassingAudioThrough = newValue } }
+    }
+    /// The display criteria last reported for the current file, so a
+    /// reconfiguration that changes neither does not ask tvOS again.
+    private var reportedDisplayCriteria: DisplayCriteriaPolicy.Request?
 
     weak var delegate: MPVLayerRendererDelegate?
     
@@ -356,6 +391,8 @@ final class MPVLayerRenderer {
             throw RendererError.mpvCreationFailed
         }
         mpv = handle
+        // A fresh handle plays at 1×, even if this renderer last played faster.
+        playbackSpeed = 1
         subtitleASSMetadata = nil
         subtitleASSLayout = nil
         subtitleASSOverrides = []
@@ -441,9 +478,35 @@ final class MPVLayerRenderer {
         // VLC's audiounit_ios does; av3's clamp for layouts that come back with
         // labels mpv cannot map stays in as well. iOS is unchanged either way -
         // its autoprobe already picks audiounit ahead of avfoundation.
-        #if os(tvOS)
-        checkError(mpv_set_option_string(handle, "ao", "audiounit"))
-        #endif
+        //
+        // The one thing audiounit cannot play is a bitstream. It refuses
+        // those, and each kind goes to the output that can keep its Atmos:
+        // TrueHD and DTS-HD to `spatial`, ahead of it in the list, which hands
+        // them to SpatialAudioSink to render as Apple spatial audio (tvOS and
+        // iOS 26, to an HDMI receiver or AirPods); Dolby Digital Plus to
+        // `avfoundation`, after it, which feeds an AVPlayer for the system to
+        // decode (tvOS). PCM never reaches either, so the timing above is
+        // untouched. See AudioPassthroughPolicy.
+        //
+        // A fresh handle plays at 1x with no filters and nothing refused,
+        // whatever the last one did.
+        audioProcessing = AudioPassthroughPolicy.Processing()
+        refusedSpatialCodecs = []
+        if #available(iOS 26, tvOS 26, *) {
+            let handleAddress = Int(bitPattern: handle)
+            let sink = SpatialAudioSink { [weak self] codec, isCurrent in
+                self?.playAsPCM(codec, handleAddress: handleAddress, isCurrent: isCurrent)
+            }
+            spatialAudioSink = sink
+            var address = sink.address
+            checkError(mpv_set_option(handle, "ao-spatial-sink", MPV_FORMAT_INT64, &address))
+        }
+        if let outputs = AudioPassthroughPolicy.audioOutputs(
+            systemDecoder: Self.usesSystemDecoder, spatial: spatialAudioSink != nil
+        ) {
+            checkError(mpv_set_option_string(handle, "ao", outputs))
+            checkError(mpv_set_option_string(handle, "audio-spdif", audioSpdif))
+        }
 
         // Subtitle and audio settings
         checkError(mpv_set_option_string(mpv, "sub-scale-with-window", "no"))
@@ -674,6 +737,10 @@ final class MPVLayerRenderer {
             // been in a layer tree should be torn down on main, so the
             // release is spelled out there instead of left to that race.
             let pinnedLayer = Unmanaged.passRetained(displayLayer)
+            // The spatial output calls the sink through a raw address until
+            // the handle is destroyed, so it is pinned the same way.
+            let pinnedSink = spatialAudioSink.map { Unmanaged.passRetained($0) }
+            spatialAudioSink = nil
 
             // Quit + drain + destroy on the mpv queue WITHOUT blocking the
             // caller: stop() runs on main (dismiss/deinit), and a queue.sync
@@ -692,6 +759,7 @@ final class MPVLayerRenderer {
                     // Returns only once the core has joined the vo thread,
                     // so nothing in mpv can reach the layer after this.
                     mpv_terminate_destroy(handle)
+                    pinnedSink?.release()
                     // async, never sync: main may be the thread waiting on us.
                     DispatchQueue.main.async {
                         pinnedLayer.release()
@@ -753,6 +821,7 @@ final class MPVLayerRenderer {
             // Stop previous playback before loading new file
             self.command(handle, ["stop"])
             self.updateHTTPHeaders(headers)
+            self.restoreSpatialAudioPassthrough()
 
             // Set looping
             self.setProperty(name: "loop-file", value: loop ? "inf" : "no")
@@ -822,6 +891,63 @@ final class MPVLayerRenderer {
         return nil
     }
     
+    /// The value of mpv's `audio-spdif` for what is playing now. On `queue`.
+    private var audioSpdif: String {
+        AudioPassthroughPolicy.spdif(
+            for: audioProcessing,
+            systemDecoder: Self.usesSystemDecoder,
+            spatial: spatialAudioSink != nil,
+            refused: refusedSpatialCodecs
+        )
+    }
+
+    /// One of mpv's own filters went on or off.
+    private func updateAudioPassthrough(_ change: @escaping (inout AudioPassthroughPolicy.Processing) -> Void) {
+        onQueue { [weak self] in
+            guard let self else { return }
+            change(&self.audioProcessing)
+            self.applyAudioPassthrough(reselect: true)
+        }
+    }
+
+    /// The library refused this track, so mpv decodes it to PCM until the next
+    /// track or file. Selecting it again rebuilds the decoder and output.
+    private func playAsPCM(_ codec: String, handleAddress: Int, isCurrent: @escaping @Sendable () -> Bool) {
+        onQueue { [weak self] in
+            // A failure from a handle since replaced, or from an output since
+            // closed by a track switch or the next item, is stale. Checked
+            // here, after any load or track switch queued before it.
+            guard let self, let handle = self.mpv, Int(bitPattern: handle) == handleAddress, isCurrent() else { return }
+            self.refusedSpatialCodecs.insert(codec)
+            Logger.shared.log("Spatial audio: playing \(codec) as PCM for this track", type: "Info")
+            self.applyAudioPassthrough(reselect: true)
+        }
+    }
+
+    /// A codec the library refused gets another try on the next track or file.
+    private func restoreSpatialAudioPassthrough() {
+        onQueue { [weak self] in
+            guard let self else { return }
+            self.refusedSpatialCodecs = []
+            self.applyAudioPassthrough(reselect: false)
+        }
+    }
+
+    /// Hands mpv the codecs to pass through. A new list alone leaves the
+    /// playing track on the decoder it has; selecting it again rebuilds the
+    /// decoder and the output. On `queue`.
+    private func applyAudioPassthrough(reselect: Bool) {
+        guard Self.usesSystemDecoder || spatialAudioSink != nil, let handle = mpv else { return }
+        let codecs = audioSpdif
+        guard getStringProperty(handle: handle, name: "audio-spdif") != codecs else { return }
+        Logger.shared.log("Audio passthrough: \(codecs.isEmpty ? "off" : codecs)", type: "Info")
+        setProperty(name: "audio-spdif", value: codecs)
+        var aid: Int64 = 0
+        guard reselect, getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &aid) >= 0, aid > 0 else { return }
+        setProperty(name: "aid", value: "no")
+        setProperty(name: "aid", value: String(aid))
+    }
+
     func applyPreset(_ preset: PlayerPreset) {
         guard let handle = mpv else { return }
         queue.async { [weak self] in
@@ -1006,11 +1132,15 @@ final class MPVLayerRenderer {
 
         case MPV_EVENT_VIDEO_RECONFIG:
             applySubtitleLayout()
+            // The video parameters exist from the first decoded frame, which
+            // can be after FILE_LOADED.
+            resolveDisplayCriteria()
             #if os(iOS)
             // Not on tvOS until it has been tried there.
             updateDeinterlace()
             #endif
         case MPV_EVENT_START_FILE:
+            reportedDisplayCriteria = nil
             #if os(iOS)
             // Here and not in load(): the file being replaced still reconfigures
             // on its way out, with its own height, and would put the filter back.
@@ -1088,8 +1218,8 @@ final class MPVLayerRenderer {
                 }
             }
 
-            // Detect HDR mode for tvOS display switching
-            detectHDRMode()
+            // tvOS display switching, when the video is already configured.
+            resolveDisplayCriteria()
 
         case MPV_EVENT_SEEK:
             // Seek started - show loading indicator and enable immediate progress updates
@@ -1274,9 +1404,17 @@ final class MPVLayerRenderer {
                 }
             }
         case "current-ao":
+            let audioOutput = getStringProperty(handle: handle, name: name)
+            let audioCodec = audioOutput == nil ? nil : getStringProperty(handle: handle, name: "audio-codec-name")
+            isPassingAudioThrough = AudioPassthroughPolicy.isPassthrough(audioOutput: audioOutput)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.delegate?.renderer(self, didChangeAudioOutput: audioOutput, audioCodec: audioCodec)
+            }
             // Audio output is now active - notify delegate
-            if let aoName = getStringProperty(handle: handle, name: name) {
+            if let aoName = audioOutput {
                 print("[MPV] 🔊 Audio output selected: \(aoName)")
+                if aoName == "spatial" { logAudioRoute("spatial audio") }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.delegate?.renderer(self, didSelectAudioOutput: aoName)
@@ -1316,7 +1454,7 @@ final class MPVLayerRenderer {
             let outputs = session.currentRoute.outputs.map { port -> String in
                 let channels = port.channels ?? []
                 let labels = channels.map { String($0.channelLabel) }.joined(separator: ",")
-                return "\(port.portType.rawValue)(\(channels.count)ch labels=[\(labels)])"
+                return "\(port.portType.rawValue)(\(channels.count)ch labels=[\(labels)] spatial=\(port.isSpatialAudioEnabled))"
             }
             Logger.shared.log(
                 "Audio route (\(reason)): outputs=\(outputs.joined(separator: " + ")) "
@@ -1498,6 +1636,8 @@ final class MPVLayerRenderer {
     
     func setSpeed(_ speed: Double) {
         playbackSpeed = speed
+        // Before the speed: a bitstream cannot be stretched.
+        updateAudioPassthrough { $0.speed = speed }
         setProperty(name: "speed", value: String(speed))
     }
     
@@ -1674,6 +1814,7 @@ final class MPVLayerRenderer {
     /// is available. Gains are modest and net-neutral-ish so the float path
     /// cannot clip.
     func setDialogueBoost(_ enabled: Bool) {
+        updateAudioPassthrough { $0.dialogueBoost = enabled }
         if enabled {
             setProperty(
                 name: "af",
@@ -1687,6 +1828,7 @@ final class MPVLayerRenderer {
     /// Accessibility mono downmix — collapses all channels to a single one so
     /// both ears hear the full mix. "auto-safe" is mpv's default layout pick.
     func setMonoDownmix(_ enabled: Bool) {
+        updateAudioPassthrough { $0.monoDownmix = enabled }
         setProperty(name: "audio-channels", value: enabled ? "mono" : "auto-safe")
     }
     
@@ -1828,12 +1970,20 @@ final class MPVLayerRenderer {
     }
     
     func setAudioTrack(_ trackId: Int) {
-        guard mpv != nil else {
-            Logger.shared.log("setAudioTrack: mpv handle is nil", type: "Warn")
-            return
+        onQueue { [weak self] in
+            guard let self, let handle = self.mpv else {
+                Logger.shared.log("setAudioTrack: mpv handle is nil", type: "Warn")
+                return
+            }
+            // Selecting the playing track again keeps a spatial refusal, so
+            // the next rebuild of its output still decodes it to PCM.
+            var current: Int64 = 0
+            if self.getProperty(handle: handle, name: "aid", format: MPV_FORMAT_INT64, value: &current) >= 0,
+               current == Int64(trackId) { return }
+            Logger.shared.log("setAudioTrack: setting aid to \(trackId)", type: "Info")
+            self.restoreSpatialAudioPassthrough()
+            self.setProperty(name: "aid", value: String(trackId))
         }
-        Logger.shared.log("setAudioTrack: setting aid to \(trackId)", type: "Info")
-        setProperty(name: "aid", value: String(trackId))
     }
     
     func getCurrentAudioTrack(completion: @escaping (Int) -> Void) {
@@ -1845,50 +1995,40 @@ final class MPVLayerRenderer {
         }
     }
 
-    // MARK: - HDR Detection
+    // MARK: - Display criteria
 
-    /// Detects the HDR mode of the currently playing video by reading mpv properties
-    private func detectHDRMode() {
+    /// Reports the dynamic range and frame rate of the playing video, for
+    /// tvOS to switch the display to. What they map to is
+    /// `DisplayCriteriaPolicy`'s. Runs on the event queue.
+    private func resolveDisplayCriteria() {
         guard let handle = mpv else { return }
 
-        // Get video color properties
         let primaries = getStringProperty(handle: handle, name: "video-params/primaries")
         let gamma = getStringProperty(handle: handle, name: "video-params/gamma")
+        var containerFps: Double = 0
+        var estimatedFps: Double = 0
+        let hasContainerFps = getProperty(handle: handle, name: "container-fps", format: MPV_FORMAT_DOUBLE, value: &containerFps) >= 0
+        let hasEstimatedFps = getProperty(handle: handle, name: "estimated-vf-fps", format: MPV_FORMAT_DOUBLE, value: &estimatedFps) >= 0
 
-        // Get FPS for display criteria
-        var fps: Double = 24.0
-        getProperty(handle: handle, name: "container-fps", format: MPV_FORMAT_DOUBLE, value: &fps)
-        if fps <= 0 { fps = 24.0 }
+        guard let request = DisplayCriteriaPolicy.request(
+            primaries: primaries,
+            gamma: gamma,
+            containerFps: hasContainerFps ? containerFps : nil,
+            estimatedFps: hasEstimatedFps ? estimatedFps : nil
+        ), request != reportedDisplayCriteria else { return }
+        reportedDisplayCriteria = request
 
-        Logger.shared.log("HDR Detection - primaries: \(primaries ?? "nil"), gamma: \(gamma ?? "nil"), fps: \(fps)", type: "Info")
-
-        // Determine HDR mode based on color properties
-        // bt.2020 primaries with PQ gamma = HDR10 or Dolby Vision
-        // bt.2020 primaries with HLG gamma = HLG
-        // Otherwise SDR
-        let hdrMode: HDRMode
-
-        if primaries == "bt.2020" || primaries == "bt.2020-ncl" {
-            if gamma == "pq" {
-                // PQ gamma indicates HDR10 or Dolby Vision
-                // We'll use hdr10 as the base, Dolby Vision detection would need codec inspection
-                // For DV Profile 8.1, HDR10 fallback should work
-                hdrMode = .hdr10
-            } else if gamma == "hlg" {
-                hdrMode = .hlg
-            } else {
-                // bt.2020 without HDR gamma - still request HDR mode for wide color
-                hdrMode = .hdr10
-            }
-        } else {
-            hdrMode = .sdr
-        }
-
-        Logger.shared.log("HDR Detection - detected mode: \(hdrMode)", type: "Info")
+        Logger.shared.log(
+            "HDR Detection - primaries: \(primaries ?? "nil"), gamma: \(gamma ?? "nil"), "
+                + "container-fps: \(hasContainerFps ? String(containerFps) : "nil"), "
+                + "estimated-vf-fps: \(hasEstimatedFps ? String(estimatedFps) : "nil") "
+                + "-> \(request.mode), \(request.refreshRate.map { String($0) } ?? "unknown") fps",
+            type: "Info"
+        )
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.delegate?.renderer(self, didDetectHDRMode: hdrMode, fps: fps)
+            self.delegate?.renderer(self, didResolveDisplayCriteria: request)
         }
     }
 

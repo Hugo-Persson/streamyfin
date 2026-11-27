@@ -60,7 +60,7 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	var onRotateRequested: (() -> Void)?
 	/// tvOS: set by the view controller — it owns the window's
 	/// AVDisplayManager (HDR display criteria).
-	var onHDRModeDetected: ((HDRMode, Double) -> Void)?
+	var onDisplayCriteriaResolved: ((DisplayCriteriaPolicy.Request) -> Void)?
 
 	// MARK: - Playback state
 
@@ -176,6 +176,19 @@ final class PlayerViewModel: NSObject, ObservableObject {
 	@Published var showStillWatching = false
 	@Published var subtitleMenu: [TrackMenuItemRecord] = []
 	@Published var audioMenu: [TrackMenuItemRecord] = []
+	/// mpv's open audio output, nil while there is none.
+	@Published private(set) var audioOutput: String?
+	/// mpv's name for the codec of the track on that output.
+	@Published private(set) var audioCodec: String?
+	/// An Atmos stream is reaching an Atmos renderer, so the chrome says so.
+	/// See AudioPassthroughPolicy.showsAtmos.
+	var showsDolbyAtmos: Bool {
+		AudioPassthroughPolicy.showsAtmos(
+			audioOutput: audioOutput,
+			audioCodec: audioCodec,
+			selectedTrackIsAtmos: audioMenu.first(where: \.selected)?.dolbyAtmos ?? false
+		)
+	}
 	@Published var qualityMenu: [TrackMenuItemRecord] = []
 	// Subtitle search sheet state — driven by JS via updateSubtitleSearch.
 	@Published var subtitleSearchStatus = "idle"
@@ -1840,9 +1853,14 @@ extension PlayerViewModel: PlayerEngineDelegate {
 		emit?("onError", ["error": message])
 	}
 
-	func engine(_ engine: TransportEngine, didDetectHDRMode mode: HDRMode, fps: Double) {
+	func engine(_ engine: TransportEngine, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {
+		self.audioOutput = audioOutput
+		self.audioCodec = audioCodec
+	}
+
+	func engine(_ engine: TransportEngine, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {
 		// tvOS applies AVDisplayCriteria via the view controller; no-op on iOS.
-		onHDRModeDetected?(mode, fps)
+		onDisplayCriteriaResolved?(request)
 	}
 
 	func engineDidReachEnd(_ engine: TransportEngine) {

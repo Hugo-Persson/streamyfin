@@ -75,7 +75,7 @@ describe("iOS audio session", () => {
     );
 
     expect(helper).toMatch(
-      /^[^\n]*\{\s*guard !isShutDown else \{ return \}\s*guard backgroundPlayback else \{\s*completion\?\(\)\s*return\s*\}\s*tookMediaSession = true\s*audioSession\.activate\(completion: completion\)\s*$/,
+      /^[^\n]*\{\s*guard !isShutDown else \{ return \}\s*guard backgroundPlayback else \{\s*completion\?\(\)\s*return\s*\}\s*tookMediaSession = true\s*audioSession\.activate\(multichannel: renderer\?\.isPassingAudioThrough \?\? false, completion: completion\)\s*$/,
     );
   });
 

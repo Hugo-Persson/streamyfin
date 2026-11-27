@@ -49,6 +49,11 @@ export interface TrackMenuRow {
   requiresReload: boolean;
   /** `kind: "sidecar"` only — the local file to load into the player. */
   localPath?: string;
+  /**
+   * Audio rows only: Jellyfin reports the track as Dolby Atmos. The native
+   * player says so on screen while the system is the one decoding it.
+   */
+  dolbyAtmos?: boolean;
 }
 
 export interface LocalSubtitleFile {
@@ -178,6 +183,14 @@ export const buildSubtitleMenu = (
   return rows;
 };
 
+/**
+ * Jellyfin 10.9 and later name the spatial format; before that the codec
+ * profile is the only place it shows ("Dolby Digital Plus + Dolby Atmos").
+ */
+export const isDolbyAtmos = (stream: MediaStream): boolean =>
+  stream.AudioSpatialFormat === "DolbyAtmos" ||
+  /dolby atmos/i.test(stream.Profile ?? "");
+
 export interface AudioMenuOptions {
   selectedIndex?: number;
   isTranscoding: boolean;
@@ -220,5 +233,6 @@ export const buildAudioMenu = (
       // never carries an external audio file: either choice has to be
       // re-negotiated with the server, which muxes the track in.
       requiresReload: isTranscoding || stream.IsExternal === true,
+      dolbyAtmos: isDolbyAtmos(stream),
     }));
 };

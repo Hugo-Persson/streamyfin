@@ -138,7 +138,7 @@ final class MPVPlayerEngine: NSObject, PlayerEngine {
 			return
 		}
 		tookMediaSession = true
-		audioSession.activate(completion: completion)
+		audioSession.activate(multichannel: renderer?.isPassingAudioThrough ?? false, completion: completion)
 	}
 
 	private func applyBackgroundPlayback() {
@@ -751,11 +751,15 @@ extension MPVPlayerEngine: MPVLayerRendererDelegate {
 		}
 	}
 
-	func renderer(_: MPVLayerRenderer, didDetectHDRMode mode: HDRMode, fps: Double) {
+	func renderer(_: MPVLayerRenderer, didResolveDisplayCriteria request: DisplayCriteriaPolicy.Request) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			self.delegate?.engine(self, didDetectHDRMode: mode, fps: fps)
+			self.delegate?.engine(self, didResolveDisplayCriteria: request)
 		}
+	}
+
+	func renderer(_: MPVLayerRenderer, didChangeAudioOutput audioOutput: String?, audioCodec: String?) {
+		delegate?.engine(self, didChangeAudioOutput: audioOutput, audioCodec: audioCodec)
 	}
 
 	func renderer(_: MPVLayerRenderer, didSelectAudioOutput audioOutput: String) {
